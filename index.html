@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>都市蔓延模擬｜SLEUTH 式細胞成長與政策情境</title>
+<style>
+:root{--bg:#0f1411;--card:#1a211c;--ink:#e9f0e9;--mut:#a3b5a6;--acc:#ffb454;--acc2:#69db7c;--bad:#ff6b6b;--line:#2c3a30}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 6px;max-width:1080px;margin:auto}
+h1{font-size:1.55rem;margin:0 0 6px}.sub{color:var(--mut);margin:0;font-size:.95rem}
+main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:860px){main{grid-template-columns:1.2fr 1fr}.wide{grid-column:1/-1}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:1.05rem;margin:0 0 10px}
+canvas#map{width:100%;height:auto;display:block;border-radius:10px;background:#0b100c;image-rendering:pixelated}
+canvas#chart{width:100%;height:auto;display:block}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{background:#26332a;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px 13px;font-size:.95rem;cursor:pointer}
+button.on{background:var(--acc);color:#1a1206;font-weight:700;border-color:var(--acc)}
+button:active{transform:translateY(1px)}
+label.ctl{display:block;margin:10px 0 2px;font-size:.92rem}
+label.ctl b{float:right;color:var(--acc);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+input[type=number]{width:90px;background:#121a14;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px;font-size:.95rem}
+.chk{display:flex;gap:8px;align-items:center;margin:9px 0;font-size:.95rem}
+.chk input{width:20px;height:20px;accent-color:var(--acc2)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+@media(min-width:560px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:#121a14;border:1px solid var(--line);border-radius:10px;padding:9px;text-align:center}
+.stat .v{font-size:1.25rem;font-weight:800;font-variant-numeric:tabular-nums}
+.stat .k{color:var(--mut);font-size:.8rem}
+table{width:100%;border-collapse:collapse;font-size:.92rem;font-variant-numeric:tabular-nums}
+td,th{padding:6px 4px;border-bottom:1px solid var(--line);text-align:right}
+td:first-child,th:first-child{text-align:left}
+.note{color:var(--mut);font-size:.87rem}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.85rem;color:var(--mut);margin-top:8px}
+.sw{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:4px}
+footer{max-width:1080px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.85rem}
+</style>
+</head>
+<body>
+<header>
+<h1>🏙️ 都市蔓延模擬</h1>
+<p class="sub">SLEUTH 啟發的細胞自動機城市成長模型：自發成長、新成長中心、邊緣擴張、道路牽引與坡度阻力五條規則，
+加上就業中心重力可及性。開關綠帶、農地保護、緊湊城市政策，比較蔓延指標。
+地形為合成示意（非任何真實城市），每格 250 m × 250 m，範圍約 21 km × 21 km。</p>
+</header>
+<main>
+<section class="card">
+<h2>城市地圖 <span class="note" id="yearLab"></span></h2>
+<canvas id="map" width="672" height="672" aria-label="城市成長地圖"></canvas>
+<div class="legend">
+<span><span class="sw" style="background:#e8590c"></span>已開發（越亮越新）</span>
+<span><span class="sw" style="background:#ffd43b"></span>本年新增</span>
+<span><span class="sw" style="background:#2b6cb0"></span>水體</span>
+<span><span class="sw" style="background:#94d82d"></span>優良農地</span>
+<span><span class="sw" style="background:#2f9e44"></span>綠帶（保護時）</span>
+<span><span class="sw" style="background:#8a6d3b"></span>陡坡</span>
+<span>⭐ 就業中心</span><span>— 道路</span>
+</div>
+<div class="row" style="margin-top:10px">
+<button id="btnPlay">▶ 播放</button>
+<button id="btnStep">⏭ 前進 1 年</button>
+<button id="btnRun30">⏩ 執行 30 年</button>
+<button id="btnReset">↺ 重置</button>
+<label class="note">種子 <input type="number" id="inpSeed" value="42" min="1" max="99999"></label>
+</div>
+<p class="note" id="status">調整右側係數或政策後按播放；同一種子＋同一參數可完全重現。</p>
+</section>
+
+<section class="card">
+<h2>成長係數（SLEUTH 五係數，示意值）</h2>
+<label class="ctl">擴散 Dispersion（自發成長嘗試／年）<b id="vDispersion"></b></label>
+<input type="range" id="rngDispersion" min="0" max="120" step="5" value="35">
+<label class="ctl">繁殖 Breed（自發點成為新中心機率）<b id="vBreed"></b></label>
+<input type="range" id="rngBreed" min="0" max="100" step="5" value="35">
+<label class="ctl">蔓延 Spread（邊緣擴張機率）<b id="vSpread"></b></label>
+<input type="range" id="rngSpread" min="0" max="100" step="5" value="45">
+<label class="ctl">道路重力 Road gravity（道路牽引嘗試／年）<b id="vRoad"></b></label>
+<input type="range" id="rngRoad" min="0" max="160" step="5" value="50">
+<label class="ctl">坡度阻力 Slope resistance<b id="vSlope"></b></label>
+<input type="range" id="rngSlope" min="0" max="100" step="5" value="70">
+<h2 style="margin-top:16px">政策開關</h2>
+<label class="chk"><input type="checkbox" id="chkGreenbelt"> 🌳 綠帶保護（市中心外 4.5–5.8 km 環帶禁止開發）</label>
+<label class="chk"><input type="checkbox" id="chkFarmland"> 🌾 優良農地保護（農地禁止開發）</label>
+<label class="chk"><input type="checkbox" id="chkCompact"> 🏢 緊湊城市（抑制自發跳躍、強化邊緣填充、提高密度）</label>
+<h2 style="margin-top:16px">情境預設</h2>
+<div class="row">
+<button id="btnPresetSprawl">🚗 自然蔓延</button>
+<button id="btnPresetGreen">🌳 綠帶＋農地保護</button>
+<button id="btnPresetCompact">🏢 緊湊城市</button>
+<button id="btnPresetRoad">🛣️ 公路導向</button>
+</div>
+<p class="note">政策中途開啟只影響之後的新開發；既有建成區不拆除（祖父條款），
+綠帶內原有聚落會保留。係數未經任何真實城市校準，僅供教學比較相對效果。</p>
+</section>
+
+<section class="card wide">
+<h2>蔓延指標</h2>
+<div class="stats">
+<div class="stat"><div class="v" id="stArea">–</div><div class="k">建成面積 km²</div></div>
+<div class="stat"><div class="v" id="stPop">–</div><div class="k">人口（萬）</div></div>
+<div class="stat"><div class="v" id="stLeap">–</div><div class="k">跳躍式開發指數<br>新增開發中跳躍比例</div></div>
+<div class="stat"><div class="v" id="stCommute">–</div><div class="k">平均通勤距離 km<br>人口加權至就業中心</div></div>
+<div class="stat"><div class="v" id="stPatches">–</div><div class="k">建成斑塊數</div></div>
+<div class="stat"><div class="v" id="stCompact">–</div><div class="k">緊湊度 4πA/P²</div></div>
+<div class="stat"><div class="v" id="stFarm">–</div><div class="k">優良農地流失比例</div></div>
+<div class="stat"><div class="v" id="stDensity">–</div><div class="k">建成區人口密度<br>人/km²</div></div>
+</div>
+<canvas id="chart" width="960" height="260" aria-label="歷年建成面積與跳躍指數"></canvas>
+<p class="note">橘線：建成面積（km²）；綠線：跳躍式開發指數（×50 以同軸顯示）。</p>
+</section>
+
+<section class="card wide">
+<h2>情境比較</h2>
+<div class="row">
+<button id="btnSaveScenario">📌 將目前狀態存為情境</button>
+<button id="btnClearScenario">清除情境</button>
+</div>
+<div id="scenarioBox"><p class="note">尚無情境。建議流程：選一個預設 → 執行 30 年 → 存為情境 →
+重置（同種子）→ 換另一個預設 → 執行 30 年 → 再存一個，即可並列比較。</p></div>
+</section>
+
+<section class="card wide">
+<h2>模型說明</h2>
+<p class="note">本模型仿效 SLEUTH（Clarke 等人，USGS）都市成長模型的五條成長規則與五個係數
+（dispersion／breed／spread／slope resistance／road gravity），但為教學簡化版：
+<b>自發成長</b>隨機挑格開發，成功者以 breed 機率成為<b>新成長中心</b>並帶動鄰格；
+<b>邊緣擴張</b>讓擁有 ≥3 個建成鄰居的格以 spread 機率開發；
+<b>道路牽引</b>從既有建成格出發，沿最近道路移動一段距離後在路旁開發；
+<b>坡度阻力</b>使陡坡格開發機率下降，坡度超過臨界值（21%）或位於水體／保護區者完全排除。
+另加入就業中心重力可及性（Σ 就業量/(1+距離)<sup>1.5</sup>）調節開發機率，
+人口密度隨距中心距離衰減，通勤距離為人口加權至各就業中心的重力分配距離。
+真實 SLEUTH 需以歷史圖資校準係數並含自我修正機制，本站未做校準，地形、道路與就業中心皆為合成示意。</p>
+</section>
+</main>
+<footer>
+<p><b>免責聲明：</b>本網站為非營利之教育／資訊用途互動模擬。地形與參數皆為合成示意、未經校準，
+結果不代表任何真實城市的預測，也不是都市計畫、土地開發或投資決策的依據。</p>
+</footer>
+<script>
+"use strict";
+/* ================= cellular urban-growth model (SLEUTH-inspired) ================= */
+const N=84;                    // grid cells per side
+const CELL_KM=0.25;            // 250 m cells -> 21 km square
+const SLOPE_CRIT=21;           // % slope above which development is excluded
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+function mulberry32(seed){
+  let a=seed>>>0;
+  return function(){a|=0;a=a+0x6D2B79F5|0;
+    let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;
+    return((t^t>>>14)>>>0)/4294967296;};
+}
+function defaultParams(){
+  return {dispersion:35,breed:35,spread:45,roadGravity:50,slopeResistance:70,
+          greenbelt:false,farmlandProtection:false,compact:false};
+}
+const CENTERS=[{x:42,y:40,jobs:100,name:"市中心"},
+               {x:20,y:62,jobs:35,name:"西南副中心"},
+               {x:64,y:24,jobs:25,name:"東北副中心"}];
+const ROADS=[{ax:0,ay:40,bx:83,by:40},{ax:42,ay:0,bx:42,by:83},
+             {ax:6,ay:83,bx:78,by:8},{ax:0,ay:66,bx:83,by:60}];
+const idx=(x,y)=>y*N+x;
+const inGrid=(x,y)=>x>=0&&y>=0&&x<N&&y<N;
+
+function distToSegment(px,py,ax,ay,bx,by){
+  const dx=bx-ax,dy=by-ay,len2=dx*dx+dy*dy;
+  let t=len2?((px-ax)*dx+(py-ay)*dy)/len2:0;t=clamp(t,0,1);
+  return {dist:Math.hypot(px-(ax+t*dx),py-(ay+t*dy)),t,
+          qx:ax+t*dx,qy:ay+t*dy};
+}
+/* synthetic terrain: value-noise elevation + NE hills, river, lake, farmland */
+function makeTerrain(seed){
+  const rng=mulberry32(seed*7919+13);
+  const coarse=(cell)=>{
+    const g=Math.ceil(N/cell)+2,vals=new Float32Array(g*g);
+    for(let i=0;i<vals.length;i++)vals[i]=rng();
+    return (x,y)=>{
+      const fx=x/cell,fy=y/cell,ix=Math.floor(fx),iy=Math.floor(fy);
+      const tx=fx-ix,ty=fy-iy,sx=tx*tx*(3-2*tx),sy=ty*ty*(3-2*ty);
+      const v=(a,b)=>vals[b*g+a];
+      return v(ix,iy)*(1-sx)*(1-sy)+v(ix+1,iy)*sx*(1-sy)
+            +v(ix,iy+1)*(1-sx)*sy+v(ix+1,iy+1)*sx*sy;
+    };
+  };
+  const n1=coarse(18),n2=coarse(7),soil=coarse(11);
+  const elev=new Float32Array(N*N),slope=new Float32Array(N*N);
+  const water=new Uint8Array(N*N),farmland=new Uint8Array(N*N);
+  const roadDist=new Float32Array(N*N),access=new Float32Array(N*N);
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    const hill=1.6*Math.exp(-(((x-70)/16)**2+((y-12)/14)**2))
+              +1.1*Math.exp(-(((x-10)/13)**2+((y-8)/12)**2));
+    elev[idx(x,y)]=0.55*n1(x,y)+0.3*n2(x,y)+hill;
+  }
+  let maxAccess=0;
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    const i=idx(x,y);
+    const gx=(elev[idx(Math.min(N-1,x+1),y)]-elev[idx(Math.max(0,x-1),y)]);
+    const gy=(elev[idx(x,Math.min(N-1,y+1))]-elev[idx(x,Math.max(0,y-1))]);
+    slope[i]=Math.hypot(gx,gy)*95;                       // % (illustrative scale)
+    /* river: sine curve running north-south in the west; lake in the SE */
+    const riverX=14+5*Math.sin(y/11);
+    if(Math.abs(x-riverX)<1.3||Math.hypot(x-68,y-68)<6.5)water[i]=1;
+    const farFromCentres=CENTERS.every(c=>Math.hypot(x-c.x,y-c.y)>8);
+    if(!water[i]&&slope[i]<6&&soil(x,y)>0.52&&y>34&&farFromCentres)farmland[i]=1;
+    roadDist[i]=Math.min(...ROADS.map(r=>distToSegment(x,y,r.ax,r.ay,r.bx,r.by).dist));
+    let a=0;
+    for(const c of CENTERS)
+      a+=c.jobs/Math.pow(1+Math.hypot(x-c.x,y-c.y)*CELL_KM,1.5);
+    access[i]=a;if(a>maxAccess)maxAccess=a;
+  }
+  for(let i=0;i<N*N;i++)access[i]/=maxAccess;            // normalise 0..1
+  return {elev,slope,water,farmland,roadDist,access};
+}
+function isExcluded(state,x,y){
+  const i=idx(x,y),t=state.terrain,p=state.params;
+  if(t.water[i]||t.slope[i]>SLOPE_CRIT)return true;
+  if(p.farmlandProtection&&t.farmland[i])return true;
+  if(p.greenbelt){
+    const d=Math.hypot(x-CENTERS[0].x,y-CENTERS[0].y);
+    if(d>=18&&d<=23)return true;
+  }
+  return false;
+}
+function urbanNeighbors(state,x,y){
+  let c=0;
+  for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+    if(!dx&&!dy)continue;
+    if(inGrid(x+dx,y+dy)&&state.urban[idx(x+dx,y+dy)])c++;
+  }
+  return c;
+}
+function densityAt(state,x,y){
+  const d0=Math.hypot(x-CENTERS[0].x,y-CENTERS[0].y)*CELL_KM;
+  const d1=Math.min(...CENTERS.slice(1).map(c=>Math.hypot(x-c.x,y-c.y)*CELL_KM));
+  let d=950*Math.exp(-d0/5.5)+520*Math.exp(-d1/3.5)+230;   // persons per cell
+  if(state.params.compact)d*=2.6;
+  return d*(0.7+0.6*state.rng());
+}
+function urbanize(state,x,y){
+  const i=idx(x,y);
+  if(state.urban[i]||isExcluded(state,x,y))return false;
+  if(urbanNeighbors(state,x,y)===0)state.leapfrogNew++;
+  state.urban[i]=1;state.urbanYear[i]=state.year;
+  state.pop[i]=densityAt(state,x,y);
+  state.urbanCells.push(i);state.totalNew++;
+  return true;
+}
+/* acceptance probability factor shared by all growth rules */
+function acceptProb(state,x,y,base){
+  const i=idx(x,y),t=state.terrain;
+  const slopeFactor=1-(state.params.slopeResistance/100)*
+    Math.min(1,t.slope[i]/SLOPE_CRIT);
+  const accessFactor=0.35+0.65*t.access[i];
+  return clamp(base*slopeFactor*accessFactor,0,0.97);
+}
+function createCity(params,seed){
+  const state={params:Object.assign(defaultParams(),params||{}),
+    seed:seed==null?42:seed,year:0,terrain:makeTerrain(seed==null?42:seed),
+    urban:new Uint8Array(N*N),urbanYear:new Int16Array(N*N).fill(-1),
+    pop:new Float32Array(N*N),urbanCells:[],leapfrogNew:0,totalNew:0,
+    history:[],rng:mulberry32((seed==null?42:seed)^0x9e3779b9)};
+  /* initial built-up: CBD disk + smaller subcentre disks, probability by distance.
+     Seeded with policies off so every scenario starts from the same city;
+     pre-existing cells inside a later greenbelt/farmland zone are grandfathered. */
+  const saved={g:state.params.greenbelt,f:state.params.farmlandProtection,
+               c:state.params.compact};
+  state.params.greenbelt=state.params.farmlandProtection=state.params.compact=false;
+  const seedDisk=(cx,cy,r,p0)=>{
+    for(let y=cy-r;y<=cy+r;y++)for(let x=cx-r;x<=cx+r;x++){
+      if(!inGrid(x,y))continue;
+      const d=Math.hypot(x-cx,y-cy);
+      if(d<=r&&(d<=2||state.rng()<p0*(1-d/(r+1))+0.15))urbanize(state,x,y);
+    }
+  };
+  seedDisk(CENTERS[0].x,CENTERS[0].y,5,0.95);
+  seedDisk(CENTERS[1].x,CENTERS[1].y,3,0.8);
+  seedDisk(CENTERS[2].x,CENTERS[2].y,3,0.8);
+  state.params.greenbelt=saved.g;state.params.farmlandProtection=saved.f;
+  state.params.compact=saved.c;
+  state.leapfrogNew=0;state.totalNew=0;                  // count only future growth
+  state.history.push(metrics(state));
+  return state;
+}
+
+/* one year of SLEUTH-style growth; returns number of newly urbanised cells */
+function stepYear(state){
+  const p=state.params,rng=state.rng,before=state.urbanCells.length;
+  state.year++;
+  /* 1+2. spontaneous growth, possibly breeding a new spreading centre */
+  const spontTries=Math.round(p.dispersion*(p.compact?0.3:1));
+  for(let k=0;k<spontTries;k++){
+    const x=Math.floor(rng()*N),y=Math.floor(rng()*N);
+    if(state.urban[idx(x,y)]||isExcluded(state,x,y))continue;
+    if(rng()<acceptProb(state,x,y,0.65)){
+      urbanize(state,x,y);
+      if(rng()<p.breed/100){                            // new spreading centre
+        for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+          const nx=x+dx,ny=y+dy;
+          if(inGrid(nx,ny)&&!state.urban[idx(nx,ny)]&&
+             rng()<acceptProb(state,nx,ny,p.spread/100))urbanize(state,nx,ny);
+        }
+      }
+    }
+  }
+  /* 3. edge growth: >=3 urban neighbours (snapshot, then apply) */
+  const edgeBase=(p.spread/100)*0.65*(p.compact?1.9:1);
+  const toGrow=[];
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+    if(state.urban[idx(x,y)]||isExcluded(state,x,y))continue;
+    if(urbanNeighbors(state,x,y)>=3&&rng()<acceptProb(state,x,y,edgeBase))
+      toGrow.push([x,y]);
+  }
+  for(const [x,y] of toGrow)urbanize(state,x,y);
+  /* 4. road-influenced growth: from an urban cell, travel along its nearest
+        road, then develop beside the road there */
+  for(let k=0;k<p.roadGravity;k++){
+    if(!state.urbanCells.length)break;
+    const src=state.urbanCells[Math.floor(rng()*state.urbanCells.length)];
+    const sx=src%N,sy=Math.floor(src/N);
+    let best=null;
+    for(const r of ROADS){
+      const d=distToSegment(sx,sy,r.ax,r.ay,r.bx,r.by);
+      if(!best||d.dist<best.d.dist)best={r,d};
+    }
+    const {r,d}=best,len=Math.hypot(r.bx-r.ax,r.by-r.ay);
+    const travel=(rng()*2-1)*14;                        // cells along the road
+    const t=clamp(d.t+travel/len,0,1);
+    const px=r.ax+t*(r.bx-r.ax),py=r.ay+t*(r.by-r.ay);
+    const ux=(r.bx-r.ax)/len,uy=(r.by-r.ay)/len;
+    const off=(rng()*2-1)*3.5;                          // perpendicular offset
+    const x=Math.round(px-uy*off),y=Math.round(py+ux*off);
+    if(!inGrid(x,y)||state.urban[idx(x,y)]||isExcluded(state,x,y))continue;
+    if(rng()<acceptProb(state,x,y,0.6))urbanize(state,x,y);
+  }
+  /* compact policy also densifies existing cells a little each year */
+  if(p.compact)for(const i of state.urbanCells)state.pop[i]*=1.018;
+  state.history.push(metrics(state));
+  return state.urbanCells.length-before;
+}
+function runYears(state,n){let grew=0;for(let k=0;k<n;k++)grew+=stepYear(state);return grew;}
+
+/* connected built-up patches (4-connectivity flood fill) */
+function countPatches(state){
+  const seen=new Uint8Array(N*N);let patches=0;
+  for(const start of state.urbanCells){
+    if(seen[start])continue;
+    patches++;const stack=[start];seen[start]=1;
+    while(stack.length){
+      const i=stack.pop(),x=i%N,y=Math.floor(i/N);
+      for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+        const nx=x+dx,ny=y+dy;
+        if(inGrid(nx,ny)){const j=idx(nx,ny);
+          if(state.urban[j]&&!seen[j]){seen[j]=1;stack.push(j);}}
+      }
+    }
+  }
+  return patches;
+}
+function metrics(state){
+  const cells=state.urbanCells.length;
+  const areaKm2=cells*CELL_KM*CELL_KM;
+  let population=0,commuteSum=0,isolated=0,perimeter=0,farmLost=0,farmTotal=0;
+  for(let i=0;i<N*N;i++)if(state.terrain.farmland[i])farmTotal++;
+  for(const i of state.urbanCells){
+    const x=i%N,y=Math.floor(i/N);
+    population+=state.pop[i];
+    if(state.terrain.farmland[i])farmLost++;
+    if(urbanNeighbors(state,x,y)<=1)isolated++;
+    for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]])
+      if(!inGrid(x+dx,y+dy)||!state.urban[idx(x+dx,y+dy)])perimeter++;
+    /* gravity allocation of commuters across employment centres */
+    let wSum=0,dSum=0;
+    for(const c of CENTERS){
+      const dKm=Math.hypot(x-c.x,y-c.y)*CELL_KM;
+      const w=c.jobs/Math.pow(1+dKm,1.5);wSum+=w;dSum+=w*dKm;
+    }
+    commuteSum+=state.pop[i]*(wSum?dSum/wSum:0);
+  }
+  return {year:state.year,urbanCells:cells,areaKm2,population,
+    leapfrogIndex:cells?isolated/cells:0,
+    newLeapfrogShare:state.totalNew?state.leapfrogNew/state.totalNew:0,
+    patches:countPatches(state),
+    compactness:perimeter?clamp(4*Math.PI*cells/(perimeter*perimeter),0,1):0,
+    meanCommuteKm:population?commuteSum/population:0,
+    farmlandLoss:farmTotal?farmLost/farmTotal:0,
+    density:areaKm2?population/areaKm2:0};
+}
+
+/* ================= UI ================= */
+const $=id=>document.getElementById(id);
+let seed=42,state=createCity({},seed),timer=null;
+const scenarios=[];
+const canvas=$("map"),ctx=(canvas.getContext?canvas.getContext("2d"):null);
+const chart=$("chart"),cctx=(chart.getContext?chart.getContext("2d"):null);
+
+function cellColor(x,y){
+  const i=idx(x,y),t=state.terrain;
+  if(state.urban[i]){
+    if(state.urbanYear[i]===state.year&&state.year>0)return "#ffd43b";
+    const age=clamp((state.year-state.urbanYear[i])/25,0,1);
+    return "rgb("+Math.round(240-70*age)+","+Math.round(110-45*age)+",30)";
+  }
+  if(t.water[i])return "#2b6cb0";
+  if(state.params.greenbelt){
+    const d=Math.hypot(x-CENTERS[0].x,y-CENTERS[0].y);
+    if(d>=18&&d<=23)return "#2f9e44";
+  }
+  if(t.farmland[i])return state.params.farmlandProtection?"#69db7c":"#94d82d";
+  if(t.slope[i]>SLOPE_CRIT)return "#8a6d3b";
+  const g=Math.round(52+60*clamp(t.elev[i],0,1.6)/1.6);
+  return "rgb("+(g-14)+","+g+","+(g-20)+")";
+}
+function draw(){
+  if(ctx){
+    const cell=canvas.width/N;
+    for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+      ctx.fillStyle=cellColor(x,y);
+      ctx.fillRect(x*cell,y*cell,cell+0.5,cell+0.5);
+    }
+    ctx.strokeStyle="rgba(230,230,230,0.75)";ctx.lineWidth=2.5;
+    for(const r of ROADS){ctx.beginPath();
+      ctx.moveTo((r.ax+0.5)*cell,(r.ay+0.5)*cell);
+      ctx.lineTo((r.bx+0.5)*cell,(r.by+0.5)*cell);ctx.stroke();}
+    ctx.font="20px system-ui";ctx.textAlign="center";
+    for(const c of CENTERS)ctx.fillText("⭐",(c.x+0.5)*cell,(c.y+0.5)*cell+7);
+  }
+  drawChart();updateStats();
+}
+function drawChart(){
+  if(!cctx)return;
+  const W=chart.width,H=chart.height,h=state.history;
+  cctx.clearRect(0,0,W,H);
+  cctx.strokeStyle="#2c3a30";cctx.lineWidth=1;
+  cctx.strokeRect(36,10,W-46,H-40);
+  if(h.length<2)return;
+  const maxA=Math.max(10,...h.map(m=>m.areaKm2))*1.1,maxY=Math.max(10,state.year);
+  const line=(get,color)=>{
+    cctx.strokeStyle=color;cctx.lineWidth=2.5;cctx.beginPath();
+    h.forEach((m,k)=>{
+      const px=36+(W-46)*m.year/maxY,py=10+(H-40)*(1-get(m)/maxA);
+      k?cctx.lineTo(px,py):cctx.moveTo(px,py);
+    });cctx.stroke();
+  };
+  line(m=>m.areaKm2,"#ffb454");
+  line(m=>m.newLeapfrogShare*50,"#69db7c");
+  cctx.fillStyle="#a3b5a6";cctx.font="15px system-ui";cctx.textAlign="left";
+  cctx.fillText("0 年",36,H-8);cctx.textAlign="right";
+  cctx.fillText(state.year+" 年",W-10,H-8);
+}
+function updateStats(){
+  const m=metrics(state);
+  $("yearLab").textContent="— 第 "+state.year+" 年";
+  $("stArea").textContent=m.areaKm2.toFixed(1);
+  $("stPop").textContent=(m.population/10000).toFixed(1);
+  $("stLeap").textContent=(m.newLeapfrogShare*100).toFixed(1)+"%";
+  $("stCommute").textContent=m.meanCommuteKm.toFixed(2);
+  $("stPatches").textContent=m.patches;
+  $("stCompact").textContent=m.compactness.toFixed(3);
+  $("stFarm").textContent=(m.farmlandLoss*100).toFixed(1)+"%";
+  $("stDensity").textContent=Math.round(m.density).toLocaleString();
+}
+function syncLabels(){
+  const p=state.params;
+  $("vDispersion").textContent=p.dispersion;
+  $("vBreed").textContent=p.breed+"%";
+  $("vSpread").textContent=p.spread+"%";
+  $("vRoad").textContent=p.roadGravity;
+  $("vSlope").textContent=p.slopeResistance+"%";
+}
+function setControls(){
+  const p=state.params;
+  $("rngDispersion").value=p.dispersion;$("rngBreed").value=p.breed;
+  $("rngSpread").value=p.spread;$("rngRoad").value=p.roadGravity;
+  $("rngSlope").value=p.slopeResistance;
+  $("chkGreenbelt").checked=p.greenbelt;
+  $("chkFarmland").checked=p.farmlandProtection;
+  $("chkCompact").checked=p.compact;
+  syncLabels();
+}
+function reset(keepParams){
+  stopPlay();
+  seed=clamp(Math.floor(+$("inpSeed").value)||42,1,99999);
+  state=createCity(keepParams?state.params:{},seed);
+  setControls();draw();
+}
+const bind=(id,key)=>$(id).addEventListener("input",e=>{
+  state.params[key]=+e.target.value;syncLabels();});
+bind("rngDispersion","dispersion");bind("rngBreed","breed");
+bind("rngSpread","spread");bind("rngRoad","roadGravity");
+bind("rngSlope","slopeResistance");
+$("chkGreenbelt").addEventListener("change",e=>{state.params.greenbelt=e.target.checked;draw();});
+$("chkFarmland").addEventListener("change",e=>{state.params.farmlandProtection=e.target.checked;draw();});
+$("chkCompact").addEventListener("change",e=>{state.params.compact=e.target.checked;draw();});
+function stopPlay(){if(timer){clearInterval(timer);timer=null;$("btnPlay").textContent="▶ 播放";}}
+$("btnPlay").addEventListener("click",()=>{
+  if(timer){stopPlay();return;}
+  $("btnPlay").textContent="⏸ 暫停";
+  timer=setInterval(()=>{stepYear(state);draw();
+    if(state.year>=80){stopPlay();$("status").textContent="已達 80 年上限，可重置再跑。";}},350);
+});
+$("btnStep").addEventListener("click",()=>{stopPlay();stepYear(state);draw();});
+$("btnRun30").addEventListener("click",()=>{
+  stopPlay();const grew=runYears(state,30);draw();
+  $("status").textContent="執行 30 年完成，新增建成格 "+grew+" 格（每格 6.25 公頃）。";
+});
+$("btnReset").addEventListener("click",()=>{reset(true);
+  $("status").textContent="已以種子 "+seed+" 重置（保留目前係數與政策）。";});
+const PRESETS={
+  sprawl:{label:"🚗 自然蔓延",params:{dispersion:55,breed:45,spread:40,roadGravity:70,
+    slopeResistance:55,greenbelt:false,farmlandProtection:false,compact:false}},
+  green:{label:"🌳 綠帶＋農地保護",params:{dispersion:35,breed:35,spread:45,roadGravity:50,
+    slopeResistance:70,greenbelt:true,farmlandProtection:true,compact:false}},
+  compact:{label:"🏢 緊湊城市",params:{dispersion:20,breed:15,spread:60,roadGravity:25,
+    slopeResistance:70,greenbelt:false,farmlandProtection:true,compact:true}},
+  road:{label:"🛣️ 公路導向",params:{dispersion:25,breed:30,spread:35,roadGravity:150,
+    slopeResistance:60,greenbelt:false,farmlandProtection:false,compact:false}}
+};
+let currentPreset="自訂";
+function applyPreset(key){
+  stopPlay();currentPreset=PRESETS[key].label;
+  seed=clamp(Math.floor(+$("inpSeed").value)||42,1,99999);
+  state=createCity(PRESETS[key].params,seed);
+  setControls();draw();
+  $("status").textContent="情境「"+currentPreset+"」已以種子 "+seed+" 重置，按執行 30 年比較。";
+}
+$("btnPresetSprawl").addEventListener("click",()=>applyPreset("sprawl"));
+$("btnPresetGreen").addEventListener("click",()=>applyPreset("green"));
+$("btnPresetCompact").addEventListener("click",()=>applyPreset("compact"));
+$("btnPresetRoad").addEventListener("click",()=>applyPreset("road"));
+
+function renderScenarios(){
+  if(!scenarios.length){
+    $("scenarioBox").innerHTML="<p class='note'>尚無情境。</p>";return;
+  }
+  const rows=[["情境",s=>s.label],["年數",s=>s.m.year],
+    ["建成面積 km²",s=>s.m.areaKm2.toFixed(1)],
+    ["人口（萬）",s=>(s.m.population/10000).toFixed(1)],
+    ["跳躍指數",s=>(s.m.newLeapfrogShare*100).toFixed(1)+"%"],
+    ["平均通勤 km",s=>s.m.meanCommuteKm.toFixed(2)],
+    ["斑塊數",s=>s.m.patches],
+    ["緊湊度",s=>s.m.compactness.toFixed(3)],
+    ["農地流失",s=>(s.m.farmlandLoss*100).toFixed(1)+"%"],
+    ["密度 人/km²",s=>Math.round(s.m.density).toLocaleString()]];
+  $("scenarioBox").innerHTML="<table>"+rows.map(([k,f],ri)=>
+    "<tr>"+(ri?"<td>":"<th>")+k+(ri?"</td>":"</th>")+
+    scenarios.map(s=>(ri?"<td>":"<th>")+f(s)+(ri?"</td>":"</th>")).join("")+
+    "</tr>").join("")+"</table>";
+}
+$("btnSaveScenario").addEventListener("click",()=>{
+  if(scenarios.length>=4){$("status").textContent="最多存 4 個情境，請先清除。";return;}
+  scenarios.push({label:currentPreset+"（種子 "+seed+"）",m:metrics(state),
+                  params:Object.assign({},state.params)});
+  renderScenarios();
+  $("status").textContent="已存情境 "+scenarios.length+" 個。";
+});
+$("btnClearScenario").addEventListener("click",()=>{
+  scenarios.length=0;renderScenarios();});
+
+setControls();draw();
+
+window.__app={N,CELL_KM,SLOPE_CRIT,CENTERS,ROADS,PRESETS,mulberry32,defaultParams,
+  makeTerrain,isExcluded,urbanNeighbors,acceptProb,createCity,stepYear,runYears,
+  countPatches,metrics,distToSegment,idx,
+  getState:()=>state,getScenarios:()=>scenarios};
+</script>
+</body>
+</html>
